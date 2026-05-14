@@ -1,0 +1,102 @@
+name: T-Deck CI
+
+on:
+  push:
+    branches: [main, dev]
+    paths:
+      - 'src/**'
+      - 'examples/**'
+      - 'variants/lilygo_tdeck/**'
+      - 'boards/t-deck.json'
+      - 'platformio.ini'
+      - '.github/workflows/tdeck-ci.yml'
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - 'src/**'
+      - 'examples/**'
+      - 'variants/lilygo_tdeck/**'
+      - 'boards/t-deck.json'
+      - 'platformio.ini'
+      - '.github/workflows/tdeck-ci.yml'
+  workflow_dispatch:
+
+jobs:
+  # ── Unit Tests ──────────────────────────────────────────
+  unit-tests:
+    name: Unit Tests (native)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-build-environment
+
+      - name: Run Unit Tests
+        run: pio test -e native -vv
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tdeck-test-results
+          path: .pio/build/native/
+
+  # ── Firmware Builds (all 4 T-Deck targets) ──────────────
+  build:
+    name: Build ${{ matrix.target }}
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - LilyGo_TDeck_companion_radio_usb
+          - LilyGo_TDeck_companion_radio_ble
+          - LilyGo_TDeck_repeater
+          - LilyGo_TDeck_kiss_modem
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-build-environment
+
+      - name: Build ${{ matrix.target }}
+        run: pio run -e ${{ matrix.target }}
+
+      - name: Upload Firmware Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            .pio/build/${{ matrix.target }}/firmware.bin
+            .pio/build/${{ matrix.target }}/firmware-merged.bin
+          if-no-files-found: ignore
+
+  # ── Summary ─────────────────────────────────────────────
+  summary:
+    name: CI Summary
+    needs: [unit-tests, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Results
+        run: |
+          echo "### T-Deck CI Results" >> $GITHUB_STEP_SUMMARY
+          echo "| Job | Result |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
+
+          if [ "${{ needs.unit-tests.result }}" = "success" ]; then
+            echo "| Unit Tests | ✅ Passed |" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "| Unit Tests | ❌ Failed |" >> $GITHUB_STEP_SUMMARY
+          fi
+
+          if [ "${{ needs.build.result }}" = "success" ]; then
+            echo "| Firmware Builds (all 4) | ✅ Passed |" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "| Firmware Builds (all 4) | ❌ Failed |" >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Fail on Error
+        if: contains(needs.*.result, 'failure')
+        run: exit 1

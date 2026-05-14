@@ -1,0 +1,68 @@
+name: Build T-Deck Firmwares
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'tdeck-*'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        firmware_type:
+          - companion_radio_usb
+          - companion_radio_ble
+          - repeater
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-build-environment
+
+      - name: Build LilyGo_TDeck_${{ matrix.firmware_type }}
+        env:
+          FIRMWARE_VERSION: ${{ env.GIT_TAG_VERSION }}
+        run: |
+          bash build.sh build-firmware LilyGo_TDeck_${{ matrix.firmware_type }}
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LilyGo_TDeck_${{ matrix.firmware_type }}
+          path: out/
+
+  release:
+    name: Create Release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - name: Download All Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: out/
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: T-Deck Firmware ${{ env.GIT_TAG_VERSION }}
+          body: |
+            ## T-Deck Firmware ${{ env.GIT_TAG_VERSION }}
+
+            ### Included Firmware Types
+            - Companion Radio (USB)
+            - Companion Radio (BLE)
+            - Repeater
+
+            ### Flash Instructions
+            1. Download the appropriate `.bin` file for your firmware type
+            2. Put your T-Deck into DFU mode (hold trackball while powering on)
+            3. Flash using [MeshCore Flasher](https://meshcore.io/flasher) or `esptool.py`
+          draft: true
+          files: out/**/*

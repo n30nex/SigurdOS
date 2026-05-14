@@ -7,6 +7,7 @@ on:
       - 'src/**'
       - 'examples/**'
       - 'variants/**'
+      - 'boards/t-deck.json'
       - 'platformio.ini'
       - '.github/workflows/pr-build-check.yml'
   push:
@@ -15,6 +16,7 @@ on:
       - 'src/**'
       - 'examples/**'
       - 'variants/**'
+      - 'boards/t-deck.json'
       - 'platformio.ini'
       - '.github/workflows/pr-build-check.yml'
 
@@ -29,6 +31,11 @@ jobs:
           - Heltec_v3_companion_radio_ble
           - Heltec_v3_repeater
           - Heltec_v3_room_server
+          # T-Deck (LilyGo ESP32-S3)
+          - LilyGo_TDeck_companion_radio_usb
+          - LilyGo_TDeck_companion_radio_ble
+          - LilyGo_TDeck_repeater
+          - LilyGo_TDeck_kiss_modem
           # nRF52
           - RAK_4631_companion_radio_ble
           - RAK_4631_repeater
