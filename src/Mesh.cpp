@@ -192,7 +192,9 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
       if (i + 2 >= pkt->payload_len) {
         MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete data packet", getLogDateTime());
       } else if (!_tables->hasSeen(pkt)) {
-        if (self_id.isHashMatch(&dest_hash)) {
+        MESH_DEBUG_PRINTLN("ANON_REQ: hasSeen=false dest_hash=%02x self_hash=%02x",
+                           dest_hash, self_id.pub_key[0]);
+        if (self_id.isHashMatch(&dest_hash) || dest_hash == 0x00) {
           Identity sender(sender_pub_key);
 
           uint8_t secret[PUB_KEY_SIZE];
@@ -202,8 +204,11 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
           uint8_t data[MAX_PACKET_PAYLOAD];
           int len = Utils::MACThenDecrypt(secret, data, macAndData, pkt->payload_len - i);
           if (len > 0) {  // success!
+            MESH_DEBUG_PRINTLN("ANON_REQ: matched hash, decrypted OK, len=%d", len);
             onAnonDataRecv(pkt, secret, sender, data, len);
             pkt->markDoNotRetransmit();
+          } else {
+            MESH_DEBUG_PRINTLN("ANON_REQ: matched hash but decrypt FAILED (len=%d)", pkt->payload_len - i);
           }
         }
         action = routeRecvPacket(pkt);

@@ -176,6 +176,7 @@ void RadioLibWrapper::onSendFinished() {
   _radio->finishTransmit();
   _board->onAfterTransmit();
   state = STATE_IDLE;
+  startRecv();  // re-enter RX mode after TX
 }
 
 bool RadioLibWrapper::isChannelActive() {
