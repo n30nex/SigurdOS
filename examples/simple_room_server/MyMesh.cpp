@@ -16,6 +16,7 @@
 #define REQ_TYPE_KEEP_ALIVE         0x02
 #define REQ_TYPE_GET_TELEMETRY_DATA 0x03
 #define REQ_TYPE_GET_ACCESS_LIST    0x05
+#define REQ_TYPE_GET_ROOM_MSGS      0x06
 
 #define RESP_SERVER_LOGIN_OK        0 // response to ANON_REQ
 
@@ -196,6 +197,27 @@ int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t
       return ofs;
     }
   }
+  if (payload[0] == REQ_TYPE_GET_ROOM_MSGS) {
+    // Response format: repeated entries of [sender_hex\0][post_text\0]
+    uint8_t ofs = 4; // start after reflected timestamp (already set by caller)
+    // Iterate all posts and include them
+    for (int i = 0; i < MAX_UNSYNCED_POSTS && ofs + 4 < (int)sizeof(reply_data); i++) {
+      if (posts[i].post_timestamp == 0) continue; // empty slot
+      // Format sender as truncated pub key hex (8 hex chars)
+      char hex_buf[9];
+      const uint8_t* pk = posts[i].author.pub_key;
+      snprintf(hex_buf, sizeof(hex_buf), "%02X%02X%02X%02X", pk[0], pk[1], pk[2], pk[3]);
+      int nlen = strlen(hex_buf) + 1;
+      if (ofs + nlen > (int)sizeof(reply_data)) break;
+      memcpy(&reply_data[ofs], hex_buf, nlen);
+      ofs += nlen;
+      int tlen = strlen(posts[i].text) + 1;
+      if (ofs + tlen > (int)sizeof(reply_data)) break;
+      memcpy(&reply_data[ofs], posts[i].text, tlen);
+      ofs += tlen;
+    }
+    return ofs;
+  }
   return 0; // unknown command
 }
 
@@ -210,6 +232,17 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
 
 void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
   if (_logging) {
+#if MESH_PACKET_LOGGING
+    Serial.printf("%s: RX, len=%d (type=%d, route=%s, payload_len=%d) SNR=%d RSSI=%d score=%d",
+             getLogDateTime(), len,
+             pkt->getPayloadType(), pkt->isRouteDirect() ? "D" : "F", pkt->payload_len,
+             (int)_radio->getLastSNR(), (int)_radio->getLastRSSI(), (int)(score * 1000));
+    if (pkt->getPayloadType() == PAYLOAD_TYPE_PATH || pkt->getPayloadType() == PAYLOAD_TYPE_REQ ||
+        pkt->getPayloadType() == PAYLOAD_TYPE_RESPONSE || pkt->getPayloadType() == PAYLOAD_TYPE_TXT_MSG) {
+      Serial.printf(" [%02X -> %02X]", (uint32_t)pkt->payload[1], (uint32_t)pkt->payload[0]);
+    }
+    Serial.println();
+#endif
     File f = openAppend(PACKET_LOG_FILE);
     if (f) {
       f.print(getLogDateTime());
@@ -229,6 +262,15 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
 }
 void MyMesh::logTx(mesh::Packet *pkt, int len) {
   if (_logging) {
+#if MESH_PACKET_LOGGING
+    Serial.printf("%s: TX, len=%d (type=%d, route=%s, payload_len=%d)", getLogDateTime(), len, pkt->getPayloadType(),
+             pkt->isRouteDirect() ? "D" : "F", pkt->payload_len);
+    if (pkt->getPayloadType() == PAYLOAD_TYPE_PATH || pkt->getPayloadType() == PAYLOAD_TYPE_REQ ||
+        pkt->getPayloadType() == PAYLOAD_TYPE_RESPONSE || pkt->getPayloadType() == PAYLOAD_TYPE_TXT_MSG) {
+      Serial.printf(" [%02X -> %02X]", (uint32_t)pkt->payload[1], (uint32_t)pkt->payload[0]);
+    }
+    Serial.println();
+#endif
     File f = openAppend(PACKET_LOG_FILE);
     if (f) {
       f.print(getLogDateTime());
@@ -305,11 +347,29 @@ bool MyMesh::filterRecvFloodPacket(mesh::Packet* pkt) {
 
 void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const mesh::Identity &sender,
                             uint8_t *data, size_t len) {
+  MESH_DEBUG_PRINTLN("onAnonDataRecv: got %d bytes type=%d data[0]=%02x data[8]=%d",
+                     (int)len, (int)packet->getPayloadType(), data[0], (int)data[8]);
   if (packet->getPayloadType() == PAYLOAD_TYPE_ANON_REQ) { // received an initial request by a possible admin
                                                            // client (unknown at this stage)
     uint32_t sender_timestamp, sender_sync_since;
     memcpy(&sender_timestamp, data, 4);
     memcpy(&sender_sync_since, &data[4], 4); // sender's "sync messags SINCE x" timestamp
+
+    // Strip PKCS#7 padding from AES-block-aligned payload
+    // so data[len-1] <= 16 (or 0) — the last byte is the padding length
+    if (len > 0 && len <= MAX_PACKET_PAYLOAD) {
+      uint8_t pad_val = data[len - 1];
+      if (pad_val > 0 && pad_val <= 16 && pad_val <= len) {
+        // Verify all padding bytes match (PKCS#7 invariant)
+        bool valid_pad = true;
+        for (size_t i = len - pad_val; i < len && valid_pad; i++) {
+          if (data[i] != pad_val) valid_pad = false;
+        }
+        if (valid_pad) {
+          len -= pad_val;          // actual plaintext length
+        }
+      }
+    }
 
     data[len] = 0;                                        // ensure null terminator
 
@@ -327,6 +387,7 @@ void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const m
       if (strcmp((char *)&data[8], _prefs.password) == 0) { // check for valid admin password
         perm = PERM_ACL_ADMIN;
       } else {
+        MESH_DEBUG_PRINTLN("checking guest pw: '%s' vs '%s'", (char*)&data[8], _prefs.guest_password);
         if (strcmp((char *)&data[8], _prefs.guest_password) == 0) {   // check the room/public password
           perm = PERM_ACL_READ_WRITE;
         } else if (_prefs.allow_read_only) {
